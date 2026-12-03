@@ -40,7 +40,7 @@ type ProductFormProps = {
 function emptyVariant(): ProductVariantFormValue {
     return {
         size: "1",
-        unit: SizeUnit.CM,
+        unit: SizeUnit.ML,
         price: "",
         compare_price: "0",
         stock: "",
@@ -185,7 +185,8 @@ export default function ProductForm({
         id: number,
         rows: ProductVariantFormValue[],
     ) => {
-        const originalIds = initialProduct?.variants.map((item) => item.id) ?? [];
+        const originalIds =
+            initialProduct?.variants.map((item) => item.id) ?? [];
         const keptIds = rows
             .map((row) => (row.variantId ? Number(row.variantId) : undefined))
             .filter(
@@ -211,7 +212,8 @@ export default function ProductForm({
     };
 
     const syncImages = async (id: number, entries: ImageEntry[]) => {
-        const originalLinkIds = initialProduct?.images.map((item) => item.id) ?? [];
+        const originalLinkIds =
+            initialProduct?.images.map((item) => item.id) ?? [];
         const keptLinkIds = entries
             .map((entry) => entry.linkId)
             .filter((value): value is number => typeof value === "number");
@@ -416,9 +418,7 @@ export default function ProductForm({
                             >
                                 <input
                                     type="hidden"
-                                    {...register(
-                                        `variants.${index}.variantId`,
-                                    )}
+                                    {...register(`variants.${index}.variantId`)}
                                 />
                                 <div className="mb-2 flex items-center justify-between">
                                     <p className="text-[11px] text-[#92938c]">
@@ -471,12 +471,16 @@ export default function ProductForm({
                                                 `variants.${index}.unit`,
                                             )}
                                         >
-                                            <option value={SizeUnit.CM}>
-                                                cm
-                                            </option>
-                                            <option value={SizeUnit.INCH}>
-                                                inch
-                                            </option>
+                                            {Object.values(SizeUnit).map(
+                                                (unit) => (
+                                                    <option
+                                                        value={unit}
+                                                        key={unit}
+                                                    >
+                                                        {unit.toLowerCase()}
+                                                    </option>
+                                                ),
+                                            )}
                                         </select>
                                     </label>
                                     <label className="text-[11px] font-medium">
@@ -615,9 +619,7 @@ export default function ProductForm({
                                             type="button"
                                             aria-label="Move image left"
                                             disabled={index === 0}
-                                            onClick={() =>
-                                                moveImage(index, -1)
-                                            }
+                                            onClick={() => moveImage(index, -1)}
                                             className="rounded p-1 text-[#92938c] disabled:opacity-30"
                                         >
                                             <ChevronLeft size={14} />
