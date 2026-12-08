@@ -4,6 +4,7 @@ import { catalogApi } from "@/lib/api";
 import { ProductType, SizeUnit } from "@/types/enums";
 import { Category } from "@/types/category";
 import {
+    Product,
     ProductDetail,
     ProductFormValues,
     ProductVariantFormValue,
@@ -19,6 +20,8 @@ import {
     Trash2,
     X,
 } from "lucide-react";
+import CropperComponent from "../Cropper";
+import getCroppedImg from "@/lib/getCroppedImage";
 
 type ImageEntry = {
     key: string;
@@ -26,7 +29,7 @@ type ImageEntry = {
     imageId?: number;
     url: string;
     file?: File;
-    isPrimary: boolean;
+    isPrimary: boolean | null;
 };
 
 type ProductFormProps = {
@@ -116,7 +119,7 @@ export default function ProductForm({
         handleSubmit,
         control,
         setError,
-        formState: { errors, isSubmitting },
+        formState: { errors, isSubmitting, dirtyFields },
     } = useForm<ProductFormValues>({
         defaultValues: buildDefaults(initialProduct),
     });
@@ -129,27 +132,63 @@ export default function ProductForm({
     const [images, setImages] = useState<ImageEntry[]>(() =>
         buildImages(initialProduct),
     );
+    const [currImage, setCurrImage] = useState<string | undefined>(undefined);
     const [imageError, setImageError] = useState("");
 
-    const onFilesSelected = (event: ChangeEvent<HTMLInputElement>) => {
-        const files = Array.from(event.target.files ?? []);
-        if (!files.length) return;
-
+    // const onFilesSelected = (event: ChangeEvent<HTMLInputElement>) => {
+    //     const files = Array.from(event.target.files ?? []);
+    //     if (!files.length) return;
+    //
+    //     setImages((previous) => {
+    //         const additions: ImageEntry[] = files.map((file) => ({
+    //             key: `new-${crypto.randomUUID()}`,
+    //             file,
+    //             url: URL.createObjectURL(file),
+    //             isPrimary: false,
+    //         }));
+    //         const next = [...previous, ...additions];
+    //         if (!next.some((entry) => entry.isPrimary)) {
+    //             next[0] = { ...next[0], isPrimary: true };
+    //         }
+    //         return next;
+    //     });
+    //     setImageError("");
+    //     event.target.value = "";
+    // };
+    const onFileSelected = (file: File) => {
+        console.log("saved call");
         setImages((previous) => {
-            const additions: ImageEntry[] = files.map((file) => ({
+            const addition: ImageEntry = {
                 key: `new-${crypto.randomUUID()}`,
                 file,
                 url: URL.createObjectURL(file),
                 isPrimary: false,
-            }));
-            const next = [...previous, ...additions];
+            };
+            const next = [...previous, addition];
             if (!next.some((entry) => entry.isPrimary)) {
                 next[0] = { ...next[0], isPrimary: true };
             }
             return next;
         });
         setImageError("");
-        event.target.value = "";
+        setCurrImage(undefined);
+    };
+
+    const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+
+        // Revoke any previous preview URL before creating a new one
+        if (currImage) {
+            URL.revokeObjectURL(currImage);
+        }
+
+        // Create temporary browser URL for react-easy-crop
+        const objectUrl = URL.createObjectURL(file);
+        setCurrImage(objectUrl);
+
+        // Reset input value so selecting the same file again still triggers onChange
+        e.target.value = "";
     };
 
     const setPrimary = (key: string) => {
@@ -185,6 +224,10 @@ export default function ProductForm({
         id: number,
         rows: ProductVariantFormValue[],
     ) => {
+        const originalMap = new Map(
+            (initialProduct?.variants ?? []).map((v) => [v.id, v]),
+        );
+
         const originalIds =
             initialProduct?.variants.map((item) => item.id) ?? [];
         const keptIds = rows
@@ -201,12 +244,40 @@ export default function ProductForm({
         }
 
         for (const row of rows) {
+            // const payload = toVariantPayload(row);
+            // const variantId = row.variantId ? Number(row.variantId) : undefined;
+            // if (variantId && Number.isFinite(variantId)) {
+            //     await catalogApi.updateProductVariant(id, variantId, payload);
+            // } else {
+            //     await catalogApi.addProductVariant(id, payload);
+            // }
+
             const payload = toVariantPayload(row);
             const variantId = row.variantId ? Number(row.variantId) : undefined;
-            if (variantId && Number.isFinite(variantId)) {
-                await catalogApi.updateProductVariant(id, variantId, payload);
-            } else {
+
+            if (!variantId) {
+                // Brand new row -> POST
                 await catalogApi.addProductVariant(id, payload);
+                continue;
+            }
+
+            const original = originalMap.get(variantId);
+            if (!original) continue;
+
+            // Build diff of only changed fields on this variant
+            const diff: Record<string, unknown> = {};
+            if (payload.size !== original.size) diff.size = payload.size;
+            if (payload.unit !== original.unit) diff.unit = payload.unit;
+            if (payload.price !== original.price) diff.price = payload.price;
+            if (payload.compare_price !== original.compare_price)
+                diff.compare_price = payload.compare_price;
+            if (payload.stock !== original.stock) diff.stock = payload.stock;
+            if (payload.product_type !== original.product_type)
+                diff.product_type = payload.product_type;
+
+            // Only send PATCH if something in this variant actually changed
+            if (Object.keys(diff).length > 0) {
+                await catalogApi.updateProductVariant(id, variantId, diff);
             }
         }
     };
@@ -217,6 +288,10 @@ export default function ProductForm({
         const keptLinkIds = entries
             .map((entry) => entry.linkId)
             .filter((value): value is number => typeof value === "number");
+
+        const originalImages = new Map(
+            (initialProduct?.images ?? []).map((img) => [img.id, img]),
+        );
 
         for (const linkId of originalLinkIds) {
             if (!keptLinkIds.includes(linkId)) {
@@ -237,10 +312,17 @@ export default function ProductForm({
             }
 
             if (linkId) {
-                await catalogApi.updateProductImage(id, linkId, {
-                    display_order: index,
-                    is_primary: entry.isPrimary,
-                });
+                const orig = originalImages.get(linkId);
+                if (
+                    !orig ||
+                    orig.display_order !== index ||
+                    orig.is_primary !== entry.isPrimary
+                ) {
+                    await catalogApi.updateProductImage(id, linkId, {
+                        display_order: index,
+                        is_primary: entry.isPrimary || undefined,
+                    });
+                }
             }
         }
     };
@@ -290,13 +372,17 @@ export default function ProductForm({
             }
 
             if (productId) {
-                await catalogApi.updateProduct(productId, {
-                    title: values.title,
-                    ingredients: values.ingredients,
-                    details: values.details,
-                    is_active: values.is_active,
-                    category_id: Number(values.category_id),
-                });
+                const payload: Partial<Product> = {};
+                if (dirtyFields.title) payload.title = values.title;
+                if (dirtyFields.details) payload.details = values.details;
+                if (dirtyFields.category_id)
+                    payload.category_id = Number(values.category_id);
+                if (dirtyFields.is_active) payload.is_active = values.is_active;
+                if (dirtyFields.ingredients)
+                    payload.ingredients = values.ingredients;
+
+                if (Object.keys(payload).length > 0)
+                    await catalogApi.updateProduct(productId, payload);
                 await syncVariants(productId, values.variants);
                 await syncImages(productId, resolvedImages);
             } else {
@@ -309,7 +395,8 @@ export default function ProductForm({
                     variants: values.variants.map(toVariantPayload),
                     images: resolvedImages.map((entry, index) => ({
                         image_id: entry.imageId as number,
-                        is_primary: entry.isPrimary,
+                        is_primary:
+                            entry.isPrimary == false ? null : entry.isPrimary,
                         display_order: index,
                     })),
                 });
@@ -607,7 +694,7 @@ export default function ProductForm({
                                     <label className="flex items-center gap-1 text-[10px]">
                                         <input
                                             type="radio"
-                                            checked={entry.isPrimary}
+                                            checked={entry.isPrimary!}
                                             onChange={() =>
                                                 setPrimary(entry.key)
                                             }
@@ -649,6 +736,7 @@ export default function ProductForm({
                                 </div>
                             </div>
                         ))}
+
                         <label className="flex min-h-36 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-[#d5d1c6] bg-[#f7f5ef] p-4 text-xs text-[#888980]">
                             <ImagePlus size={17} />
                             Add images
@@ -657,7 +745,7 @@ export default function ProductForm({
                                 accept="image/*"
                                 multiple
                                 className="hidden"
-                                onChange={onFilesSelected}
+                                onChange={handleFileChange}
                             />
                         </label>
                     </div>
@@ -675,6 +763,17 @@ export default function ProductForm({
                 </p>
             )}
 
+            <div className="relative w-full h-full">
+                {currImage && (
+                    <CropperComponent
+                        image={currImage}
+                        onSave={async (cp) =>
+                            onFileSelected(await getCroppedImg(currImage, cp))
+                        }
+                    />
+                )}
+            </div>
+
             <div className="mt-7 flex justify-end gap-3">
                 <button
                     type="button"
@@ -685,7 +784,7 @@ export default function ProductForm({
                 </button>
                 <button
                     type="submit"
-                    disabled={isSubmitting}
+                    disabled={isSubmitting || Boolean(currImage)}
                     className="flex items-center gap-2 rounded-xl bg-[#20221f] px-5 py-2.5 text-xs font-medium text-white disabled:opacity-60"
                 >
                     {isSubmitting && (
